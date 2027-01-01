@@ -79,6 +79,7 @@ struct InsertionPlan: Equatable {
     private var worker: Task<Void, Never>?
     private var cancelled = false
     private var lease: ClipboardLease?
+    private var pasteMenuItem: AXUIElement?
 
     init(allowOwnProcessForTests: Bool = false, target: NSRunningApplication? = nil) {
         let target = target ?? NSWorkspace.shared.frontmostApplication
@@ -88,7 +89,19 @@ struct InsertionPlan: Equatable {
             stopped = true; reason = "Click a text field in another app, then hold Fn. Live preview is kept here."
             return
         }
+        guard AXIsProcessTrusted() else {
+            stopped = true; reason = "Enable Accessibility for WisperPaste in System Settings, then reopen the app. Text stays in preview."
+            return
+        }
         field = focusedField()
+        if field == nil {
+            // Chromium/Electron can expose only the browser window until an
+            // assistive client requests its web accessibility tree.
+            let axApp = AXUIElementCreateApplication(app)
+            AXUIElementSetMessagingTimeout(axApp, 0.3)
+            AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
         if let field {
             if string(field, kAXSubroleAttribute) == "AXSecureTextField" {
                 stopped = true; reason = "Secure fields are not supported. Dictation stays in preview."; return
@@ -125,7 +138,7 @@ struct InsertionPlan: Equatable {
         guard validateFocus() else { return }
         // Refresh at delivery time: web fields often appear in AX after first focus.
         if field == nil {
-            for _ in 0..<5 {
+            for _ in 0..<10 {
                 field = focusedField()
                 if field != nil { break }
                 try? await Task.sleep(nanoseconds: 120_000_000)
@@ -165,11 +178,15 @@ struct InsertionPlan: Equatable {
                 guard !cancelled, !stopped, isFrontmost else { return }
                 key(123, flags: .maskShift)
             }
+            // Key events are queued, while AXPress can run immediately. Let the
+            // editor consume suffix selection before invoking its Paste action.
+            try? await Task.sleep(nanoseconds: 100_000_000)
         }
         guard !cancelled, validateFocus(checkField: false) else { return }
         if plan.replacement.isEmpty {
             key(51, flags: [])
-        } else {
+        } else if !pasteFromMenu() {
+            guard validateFocus(checkField: false) else { return }
             key(9, flags: .maskCommand)
         }
         // Native paste must be consumed before the clipboard is restored or a new
@@ -248,8 +265,45 @@ struct InsertionPlan: Equatable {
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
         return value as? String
     }
+    private func pasteFromMenu() -> Bool {
+        if let item = pasteMenuItem {
+            guard validateFocus(checkField: false) else { return false }
+            let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+            if result == .success || result == .cannotComplete { return true }
+            pasteMenuItem = nil
+        }
+        let axApp = AXUIElementCreateApplication(app)
+        AXUIElementSetMessagingTimeout(axApp, 0.3)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXMenuBarAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        // Match the standard shortcut, not an English title: Paste may be
+        // localized. AX menu modifier 0 means Command, unlike CGEvent flags.
+        func findPaste(_ element: AXUIElement, depth: Int) -> AXUIElement? {
+            AXUIElementSetMessagingTimeout(element, 0.3)
+            if string(element, kAXMenuItemCmdCharAttribute)?.lowercased() == "v" {
+                var modifiers: CFTypeRef?; var enabled: CFTypeRef?
+                AXUIElementCopyAttributeValue(element, kAXMenuItemCmdModifiersAttribute as CFString, &modifiers)
+                AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled)
+                if (modifiers as? NSNumber)?.intValue == 0, (enabled as? NSNumber)?.boolValue == true { return element }
+            }
+            guard depth > 0 else { return nil }
+            var children: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
+                  let children = children as? [AXUIElement] else { return nil }
+            for child in children {
+                if let match = findPaste(child, depth: depth - 1) { return match }
+            }
+            return nil
+        }
+        guard let item = findPaste(value as! AXUIElement, depth: 3), validateFocus(checkField: false) else { return false }
+        pasteMenuItem = item
+        let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+        // A timed-out action may still execute. Never retry it and duplicate text.
+        return result == .success || result == .cannotComplete
+    }
     private func key(_ code: CGKeyCode, flags: CGEventFlags) {
-        let source = CGEventSource(stateID: .combinedSessionState)
+        let source = CGEventSource(stateID: .privateState)
         for down in [true, false] {
             let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
             event?.flags = flags; event?.setIntegerValueField(.eventSourceUserData, value: Self.eventTag)

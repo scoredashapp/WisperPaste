@@ -227,7 +227,7 @@ struct SettingsView: View {
             HStack {
                 Text("Made by Hemnth").font(.system(size: 10, weight: .medium)).foregroundStyle(p.secondary)
                 Spacer()
-                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.1")).font(.system(size: 10)).foregroundStyle(p.secondary)
+                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.2")).font(.system(size: 10)).foregroundStyle(p.secondary)
                 Text("·").foregroundStyle(p.secondary)
                 Link("Hemnity ↗", destination: URL(string: "http://hemnity.in/")!).font(.system(size: 10, weight: .semibold)).foregroundStyle(p.accent)
             }

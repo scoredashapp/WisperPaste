@@ -10,7 +10,7 @@ Native Apple Silicon macOS app. Hold **Fn**, speak, and watch your words appear 
 
 [Download the Mac installer from GitHub Releases](https://github.com/scoredashapp/WisperPaste/releases/latest).
 
-Open `dist/WisperPaste-1.3.1-arm64.dmg`, quit an older copy, and drag **WisperPaste.app → Applications**. Eject the installer, then open the copy in Applications, Spotlight or Launchpad. It has a normal app icon and Dock presence, plus a menu bar control. Closing its window leaves dictation running; clicking the Dock icon reopens settings.
+Open `dist/WisperPaste-1.3.2-arm64.dmg`, quit an older copy, and drag **WisperPaste.app → Applications**. Eject the installer, then open the copy in Applications, Spotlight or Launchpad. It has a normal app icon and Dock presence, plus a menu bar control. Closing its window leaves dictation running; clicking the Dock icon reopens settings.
 
 Enter your Gemini API key and save. The key uses macOS Keychain; **Show / Hide** controls only its visibility in the settings field.
 
@@ -47,7 +47,9 @@ Default conversion model: **gemini-flash-lite-latest**. Both model IDs are edita
 
 ## Typing behavior
 
-A hold is limited to 2 minutes. Audio is buffered briefly while the WebSocket connects, then streams as 16 kHz mono PCM. Text is inserted using clipboard paste and normal editor selection keys, with focus checks and clipboard restoration. Browser nonbreaking spaces are normalized only for verification. Some terminals, secure fields and custom editors may need manual copy from History.
+A hold is limited to 2 minutes. Audio is buffered briefly while the WebSocket connects, then streams as 16 kHz mono PCM. Text is inserted using the target app’s native Paste menu action when available, with Cmd+V as a fallback, normal editor selection keys, focus checks and clipboard restoration. The standard Paste shortcut identifies the menu action across interface languages. Chromium/Electron accessibility is requested when the focused web field is initially unavailable. Browser nonbreaking spaces are normalized only for verification. Some terminals, secure fields and custom editors may need manual copy from History.
+
+If live preview updates but a box stays empty, check the insertion notice: the target may reject simulated shortcuts, expose no editable field, or have changed focus. Version 1.3.2 adds native menu paste for editors that drop injected Cmd+V. After installing an updated local build, check Accessibility again; if macOS no longer recognizes the app, remove its old entry and add the Applications copy. Focus the intended text box before holding Fn.
 
 Typing, clicking, changing app or field, or a detected cursor move pauses automatic insertion. The transcript continues to be saved for copying. Words already inserted remain when a session is stopped. Avoid editing text during a hold or while final language conversion is finishing.
 

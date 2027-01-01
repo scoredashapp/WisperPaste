@@ -10,6 +10,15 @@ import SwiftUI
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         editItem.submenu = edit; menu.addItem(editItem); app.mainMenu = menu
+        // Model editors that drop injected Cmd+V but support their Paste action.
+        var rejectedPasteKeys = 0
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if CommandLine.arguments.contains("--reject-paste-key"), event.keyCode == 9,
+               event.modifierFlags.contains(.command) {
+                rejectedPasteKeys += 1; return nil
+            }
+            return event
+        }
         let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 700, height: 280), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "WisperPaste input validation · microphone off"
         let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 280))
@@ -46,7 +55,7 @@ import SwiftUI
                 try? await Task.sleep(nanoseconds: 100_000_000)
             }
             panel.orderOut(nil)
-            let result: [String: Any] = ["nonActivatingOverlay": noFocusTheft, "checks": checks, "reason": writer.reason, "accessibility": AXIsProcessTrusted(), "actualText": field.string, "passed": noFocusTheft && checks.count == samples.count && checks.allSatisfy { $0["pass"] as? Bool == true }]
+            let result: [String: Any] = ["nonActivatingOverlay": noFocusTheft, "checks": checks, "reason": writer.reason, "accessibility": AXIsProcessTrusted(), "actualText": field.string, "rejectedPasteKeys": rejectedPasteKeys, "passed": noFocusTheft && checks.count == samples.count && checks.allSatisfy { $0["pass"] as? Bool == true }]
             if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
                 try? data.write(to: URL(fileURLWithPath: "/tmp/wisperpaste-input-validation.json"))
                 print(String(data: data, encoding: .utf8)!)
@@ -54,5 +63,6 @@ import SwiftUI
             app.terminate(nil)
         }
         withExtendedLifetime((window, field)) { app.run() }
+        if let monitor { NSEvent.removeMonitor(monitor) }
     }
 }
