@@ -1,0 +1,9 @@
+dist/
+.DS_Store
+
+.env
+.env.*
+*.key
+*.pcm
+*.aiff
+*.m4a
