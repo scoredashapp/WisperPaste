@@ -11,3 +11,14 @@
 - Physical Fn + actual microphone + insertion into every external app is not fully covered by the synthetic test. User microphone, input permissions and a real hold-to-talk check remain necessary after a changed local signature.
 
 The test harness is provided under Tests for reproducibility. The API key and audio fixture are not committed.
+
+## Version 1.2.0
+
+- 21 local core checks passed. Coverage includes Unicode history upserts, database close/reopen, interrupted-session recovery, Hindi and app search, literal SQL-looking search, pagination without discarding old rows, user-only file permissions, direct mixed-language output, serialized/coalesced conversion, final-snapshot handling, cancellation, error preservation, HTTP response parsing, header-only API authentication, quota errors and truncated responses.
+- Live Gemini text conversion with the user-authorized testing key succeeded for Roman Hinglish (1.55 s), English (0.81 s), and Hindi (2.97 s after refining the instructions). These are individual request observations, not latency guarantees. A Hindi smoke test initially returned transliterated English; the instructions and assertion were strengthened, and the repeated Hindi test returned a natural Hindi translation.
+- The actual app was copied to `/Applications/WisperPaste.app`, signature-verified, registered with LaunchServices, and opened successfully as a regular Mac app. New icon, website link, History tab and all 19 output choices were observed in the native UI.
+- API Show/Hide was exercised with an unsaved, harmless placeholder, leaving the saved Keychain key intact. Restart restores the saved key.
+- Launch at login was enabled and disabled through the installed app's actual UI; macOS service status changed to enabled and then off successfully. It was left off. A reboot/login was not performed.
+- A drag-and-drop DMG is built with an Applications link; image checksum and the mounted bundle are checked. Package contains app and installation text, not credentials or dictation history.
+- Real microphone + physical Fn + every third-party editor is not fully automated. The installed copy currently needs Microphone/Accessibility grants; a move or changed local ad hoc signature can require re-granting permissions. App is not Apple notarized.
+- Conversion modes make extra Gemini requests during speech and can exhaust free quotas. Original/mixed modes use the existing Live-only path. The UI explains this before selecting a converted language.

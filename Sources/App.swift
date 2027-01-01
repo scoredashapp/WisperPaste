@@ -31,7 +31,16 @@ enum VoiceError: LocalizedError {
 @MainActor final class Voice: NSObject, ObservableObject {
     @Published var key = Vault.read()
     @Published var model = UserDefaults.standard.string(forKey: "model") ?? "gemini-transcribe-live-1"
-    @Published var language = UserDefaults.standard.string(forKey: "language") ?? "Hindi + English (keep original script)"
+    @Published var outputLanguage = OutputLanguage(rawValue: UserDefaults.standard.string(forKey: "outputLanguage") ?? "mixed") ?? .mixed {
+        didSet { UserDefaults.standard.set(outputLanguage.rawValue, forKey: "outputLanguage") }
+    }
+    @Published var conversionModel = UserDefaults.standard.string(forKey: "conversionModel") ?? "gemini-flash-lite-latest"
+    @Published var sourceText = ""
+    let history = HistoryStore()
+    var pipeline: OutputPipeline?
+    var entry: Dictation?
+    var liveError: String?
+    var sessionID = UUID()
     @Published var status = "Add your Gemini API key to get started"
     @Published var transcript = ""
     @Published var recording = false
@@ -41,13 +50,11 @@ enum VoiceError: LocalizedError {
     var live: LiveSession?
     var writer: LiveWriter?
     var interactionMonitor: Any?
-    var target: NSRunningApplication?
     var held = false
     var globalMonitor: Any?
     var localMonitor: Any?
     var safetyTimer: Timer?
     var permissionTimer: Timer?
-    var started: Date?
     var overlay: NSPanel?
     var changed: (() -> Void)?
 
@@ -83,7 +90,9 @@ enum VoiceError: LocalizedError {
             guard !clean.isEmpty else { throw VoiceError.message("Enter an API key first.") }
             try Vault.save(clean); key = clean
             model = model.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "models/", with: "")
-            UserDefaults.standard.set(model, forKey: "model"); UserDefaults.standard.set(language, forKey: "language")
+            UserDefaults.standard.set(model, forKey: "model")
+            conversionModel = conversionModel.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "models/", with: "")
+            UserDefaults.standard.set(conversionModel, forKey: "conversionModel")
             status = "Saved · hold Fn to speak"
         } catch { status = error.localizedDescription }
     }
@@ -110,31 +119,65 @@ enum VoiceError: LocalizedError {
         guard microphone else { status = "Enable Microphone first"; return }
         guard AXIsProcessTrusted() else { status = "Enable Accessibility for live typing"; return }
         guard model.contains("transcribe"), model.contains("live") else { status = "Use gemini-transcribe-live-1 for live typing"; return }
-        transcript = ""; writer = LiveWriter()
+        transcript = ""; sourceText = ""; writer = LiveWriter(); liveError = nil
+        sessionID = UUID(); let token = sessionID
+        let language = outputLanguage; let apiKey = key; let textModel = conversionModel
+        entry = Dictation(id: token.uuidString, created: Date(), source: "", output: "", language: language.title,
+                          application: NSWorkspace.shared.frontmostApplication?.localizedName ?? "Unknown app", state: "Recording")
+        let output = OutputPipeline(converter: language.converts ? { text in
+            try await GeminiText.convert(text, language: language, key: apiKey, model: textModel)
+        } : nil)
+        pipeline = output
+        output.onOutput = { [weak self] text in
+            guard let self, self.sessionID == token else { return }
+            self.transcript = text; self.writer?.update(text)
+            if let writer = self.writer, writer.stopped { self.status = writer.reason }
+            self.persist()
+        }
+        output.onError = { [weak self] error in
+            guard let self, self.sessionID == token else { return }
+            self.status = error; self.persist(state: "Conversion failed — original kept")
+        }
+        output.onComplete = { [weak self] error in
+            guard let self, self.sessionID == token else { return }
+            self.busy = false
+            self.status = error ?? self.liveError ?? (self.writer?.stopped == true ? self.writer!.reason : "Done · hold Fn for more")
+            self.persist(state: error != nil || self.liveError != nil ? "Partial — " + self.status : (self.writer?.stopped == true ? "Insertion paused" : "Completed"))
+            self.pipeline = nil; self.hideOverlay(); self.changed?()
+        }
         let stream = LiveSession(); live = stream
         stream.onReady = { [weak self] in
-            guard let self else { return }
+            guard let self, self.sessionID == token else { return }
             self.status = self.recording ? "Live · speak while holding Fn" : "Finishing live text…"
             self.showOverlay(self.recording ? "Live · listening" : "Finishing…")
         }
         stream.onText = { [weak self] text in
-            guard let self else { return }
-            self.transcript = text; self.writer?.update(text)
-            if let writer = self.writer, writer.stopped { self.status = writer.reason }
+            guard let self, self.sessionID == token else { return }
+            self.sourceText = text; self.pipeline?.push(text); self.persist()
         }
         stream.onDone = { [weak self] error in
-            guard let self else { return }
-            self.recording = false; self.busy = false; self.cleanup(); self.hideOverlay(); self.changed?()
-            self.status = error.map { "Live API: " + $0 } ?? (self.writer?.stopped == true ? self.writer!.reason : "Done · hold Fn for more")
+            guard let self, self.sessionID == token else { return }
+            self.recording = false; self.busy = true; self.liveError = error
+            self.cleanup(); self.changed?(); self.persist(state: "Finishing")
+            self.pipeline?.finish()
         }
         do {
             recording = true; status = "Connecting live audio…"; showOverlay("Connecting…"); changed?()
             try stream.start(key: key, model: model)
             safetyTimer = Timer.scheduledTimer(withTimeInterval: 120, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.finish() } }
-        } catch { stream.cancel(); recording = false; cleanup(); hideOverlay(); changed?(); status = error.localizedDescription }
+        } catch { stream.cancel(); pipeline?.cancel(); pipeline = nil; recording = false; busy = false; cleanup(); hideOverlay(); changed?(); status = error.localizedDescription; persist(state: "Failed — " + status) }
     }
     func cancel() {
-        live?.cancel(); recording = false; busy = false; cleanup(); hideOverlay(); changed?(); status = "Stopped · live text kept"
+        guard recording || busy else { return }
+        live?.cancel(); pipeline?.cancel(); pipeline = nil
+        persist(state: "Stopped — partial transcript kept"); sessionID = UUID()
+        recording = false; busy = false; held = false; cleanup(); hideOverlay(); changed?(); status = "Stopped · text saved in History"
+    }
+    func persist(state: String? = nil) {
+        guard var entry else { return }
+        entry.source = sourceText; entry.output = transcript
+        if let state { entry.state = state }
+        self.entry = entry; history.save(entry)
     }
     func cleanup() { safetyTimer?.invalidate(); safetyTimer = nil; live = nil }
     func finish() {
@@ -156,68 +199,152 @@ enum VoiceError: LocalizedError {
     func hideOverlay() { overlay?.orderOut(nil) }
 }
 
+@MainActor final class ViewState: ObservableObject {
+    @Published var showKey = false
+    @Published var selected: String?
+}
+
 struct SettingsView: View {
     @ObservedObject var voice: Voice
+    @StateObject private var login = LoginLaunch()
+    @StateObject private var ui = ViewState()
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(spacing: 12) {
             HStack(spacing: 14) {
-                Image(nsImage: NSImage(named: "AppIcon") ?? NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: nil)!).resizable().frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 12))
+                Image(nsImage: NSImage(named: "AppIcon") ?? NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: nil)!)
+                    .resizable().frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 4) {
                     Text("WisperPaste").font(.system(size: 28, weight: .bold))
                     Text("Hold Fn. Speak. Watch your words appear live.").foregroundStyle(.secondary)
                 }
                 Spacer()
             }
-            GroupBox {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Gemini API key").fontWeight(.semibold)
-                    SecureField("Paste your API key", text: $voice.key).textFieldStyle(.roundedBorder)
-                    HStack {
-                        Text("Stored in your Mac’s Keychain.").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Link("Get API key ↗", destination: URL(string: "https://aistudio.google.com/apikey")!)
-                    }
-                    TextField("Gemini model ID", text: $voice.model).textFieldStyle(.roundedBorder)
-                    Text("Live streaming model: gemini-transcribe-live-1. Audio streams while Fn is held; latency depends on your network.").font(.caption).foregroundStyle(.secondary)
-                    Text("Detects Hindi, English and mixed speech automatically. Live mode keeps the spoken language.").font(.caption).foregroundStyle(.secondary)
-                    Button("Save settings") { voice.save() }.buttonStyle(.borderedProminent)
-                }.padding(8)
-            }
-            GroupBox("Mac permissions") {
-                VStack(spacing: 10) {
-                    HStack {
-                        Label("Microphone", systemImage: voice.microphone ? "checkmark.circle.fill" : "mic")
-                        Spacer()
-                        Button(voice.microphone ? "Settings" : "Enable") {
-                            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { voice.requestMic() }
-                            else { voice.settings("Privacy_Microphone") }
+            TabView {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        GroupBox("Gemini connection") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Group {
+                                        if ui.showKey { TextField("Gemini API key", text: $voice.key) }
+                                        else { SecureField("Gemini API key", text: $voice.key) }
+                                    }.textFieldStyle(.roundedBorder)
+                                    Button(ui.showKey ? "Hide" : "Show") { ui.showKey.toggle() }
+                                        .accessibilityLabel(ui.showKey ? "Hide API key" : "Show API key")
+                                }
+                                HStack {
+                                    Text("Stored in your Mac’s Keychain.").font(.caption).foregroundStyle(.secondary)
+                                    Spacer(); Link("Get API key ↗", destination: URL(string: "https://aistudio.google.com/apikey")!)
+                                }
+                                TextField("Live model ID", text: $voice.model).textFieldStyle(.roundedBorder)
+                                TextField("Language conversion model ID", text: $voice.conversionModel).textFieldStyle(.roundedBorder)
+                                Button("Save settings") { voice.save() }.buttonStyle(.borderedProminent)
+                            }.padding(8)
                         }
-                    }
-                    HStack {
-                        Label("Accessibility · Fn and paste", systemImage: voice.accessibility ? "checkmark.circle.fill" : "keyboard")
-                        Spacer()
-                        Button(voice.accessibility ? "Settings" : "Enable") { voice.requestAccessibility(); voice.settings("Privacy_Accessibility") }
-                    }
-                    Text("If Fn does not respond, enable WisperPaste under Input Monitoring and reopen the app. Set Keyboard → “Press 🌐 key to” → “Do Nothing”.").font(.caption).foregroundStyle(.secondary)
-                    Button("Open Input Monitoring") { voice.settings("Privacy_ListenEvent") }
-                }.padding(8)
+                        GroupBox("Typing language") {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Picker("Write my speech in", selection: $voice.outputLanguage) {
+                                    ForEach(OutputLanguage.allCases) { language in Text(language.title).tag(language) }
+                                }
+                                .disabled(voice.recording || voice.busy)
+                                Text(voice.outputLanguage.note).font(.caption).foregroundStyle(.secondary)
+                            }.padding(8)
+                        }
+                        GroupBox("Startup") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle("Launch WisperPaste at login", isOn: Binding(get: { login.enabled }, set: { login.setEnabled($0) }))
+                                    .disabled(!login.installed)
+                                Text(login.message).font(.caption).foregroundStyle(.secondary)
+                                Button("Open Login Items settings") { login.openSettings() }
+                            }.padding(8)
+                        }
+                        GroupBox("Mac permissions") {
+                            VStack(spacing: 10) {
+                                HStack {
+                                    Label("Microphone", systemImage: voice.microphone ? "checkmark.circle.fill" : "mic")
+                                    Spacer(); Button(voice.microphone ? "Settings" : "Enable") {
+                                        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { voice.requestMic() }
+                                        else { voice.settings("Privacy_Microphone") }
+                                    }
+                                }
+                                HStack {
+                                    Label("Accessibility · Fn and typing", systemImage: voice.accessibility ? "checkmark.circle.fill" : "keyboard")
+                                    Spacer(); Button(voice.accessibility ? "Settings" : "Enable") { voice.requestAccessibility(); voice.settings("Privacy_Accessibility") }
+                                }
+                                Text("If Fn does not respond, enable Input Monitoring and reopen WisperPaste. Set Keyboard → “Press 🌐 key to” → “Do Nothing”. Moving or rebuilding the app may require permissions again.").font(.caption).foregroundStyle(.secondary)
+                                Button("Open Input Monitoring") { voice.settings("Privacy_ListenEvent") }
+                            }.padding(8)
+                        }
+                        if !voice.sourceText.isEmpty {
+                            GroupBox("Current dictation") {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(voice.transcript.isEmpty ? voice.sourceText : voice.transcript).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                                    if voice.outputLanguage.converts { Text("Original: " + voice.sourceText).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                                }.padding(8)
+                            }
+                        }
+                        Text("Audio streams directly to Google while Fn is held. No audio files are saved. Dictation text is saved locally in History. Limit: 2 minutes per hold.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(14)
+                }.tabItem { Label("Settings", systemImage: "gearshape") }
+                HistoryView(store: voice.history).tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
             }
             HStack {
                 Circle().fill(voice.recording ? .red : voice.busy ? .orange : .blue).frame(width: 8, height: 8)
-                Text(voice.status).font(.callout).textSelection(.enabled)
+                Text(voice.status).font(.callout).textSelection(.enabled).lineLimit(3)
                 Spacer()
-                if voice.recording { Button("Cancel") { voice.cancel() } }
+                if voice.recording || voice.busy { Button("Stop") { voice.cancel() } }
             }
-            if !voice.transcript.isEmpty {
-                GroupBox("Last dictation") {
-                    ScrollView { Text(voice.transcript).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 80)
-                    HStack { Spacer(); Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(voice.transcript, forType: .string) } }
-                }
+            HStack {
+                Text("Made by Hemnth").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer(); Link("Hemnity ↗", destination: URL(string: "http://hemnity.in/")!)
             }
-            Text("Audio streams directly to Google while Fn is held. No audio files are saved. Typing or clicking pauses insertion; your transcript stays here. Limit: 2 minutes.").font(.caption).foregroundStyle(.secondary)
-            Text("Made by Hemnth").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-        }.padding(26).frame(width: 550)
+        }.padding(22).frame(minWidth: 580, minHeight: 640)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in login.refresh() }
     }
+}
+
+struct HistoryView: View {
+    @ObservedObject var store: HistoryStore
+    @StateObject private var ui = ViewState()
+    var current: Dictation? { store.entries.first { $0.id == ui.selected } }
+    var body: some View {
+        VStack(spacing: 10) {
+            TextField("Search dictations or app names", text: $store.search).textFieldStyle(.roundedBorder)
+            if let error = store.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            HStack { Text("\(store.total) dictations").font(.caption).foregroundStyle(.secondary); Spacer() }
+            HSplitView {
+                VStack {
+                    List(selection: $ui.selected) {
+                        ForEach(store.entries) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.output.isEmpty ? entry.source : entry.output).lineLimit(2)
+                                Text(entry.created.formatted(date: .abbreviated, time: .shortened) + " · " + entry.application)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }.padding(.vertical, 4).tag(entry.id)
+                        }
+                    }
+                    if store.entries.count < store.total { Button("Load older dictations") { store.loadMore() } }
+                }.frame(minWidth: 200, idealWidth: 240)
+                ScrollView {
+                    if let entry = current {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text(entry.created.formatted(date: .long, time: .standard)).font(.headline)
+                            Text(entry.language + " · " + entry.application).foregroundStyle(.secondary)
+                            Text(entry.state).font(.caption).foregroundStyle(.secondary)
+                            Text("Output text").fontWeight(.semibold)
+                            Text(entry.output.isEmpty ? "No converted output available" : entry.output).textSelection(.enabled)
+                            Button("Copy output") { copy(entry.output) }.disabled(entry.output.isEmpty)
+                            Divider(); Text("Original speech").fontWeight(.semibold)
+                            Text(entry.source).textSelection(.enabled)
+                            Button("Copy original") { copy(entry.source) }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    } else { Text(store.total == 0 ? "Your dictations will appear here automatically." : "Select a dictation to read and copy it.").foregroundStyle(.secondary).padding(20) }
+                }.frame(minWidth: 240)
+            }
+        }.padding(14)
+    }
+    func copy(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
 }
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -225,9 +352,9 @@ struct SettingsView: View {
     var window: NSWindow!
     var item: NSStatusItem!
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 602, height: 720), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-        window.title = "WisperPaste"; window.isReleasedWhenClosed = false
+        NSApp.setActivationPolicy(.regular)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "WisperPaste"; window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 650, height: 700)
         window.contentView = NSHostingView(rootView: SettingsView(voice: voice)); window.center()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         updateIcon()
@@ -244,6 +371,8 @@ struct SettingsView: View {
         item?.button?.toolTip = voice.status
     }
     @objc func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
+    func applicationWillTerminate(_ notification: Notification) { voice.cancel() }
     @objc func quit() { voice.cancel(); NSApp.terminate(nil) }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
@@ -251,6 +380,8 @@ struct SettingsView: View {
 @main struct WisperPasteMain {
     @MainActor static func main() {
     let app = NSApplication.shared
+    let existing = NSRunningApplication.runningApplications(withBundleIdentifier: "local.WisperPaste").first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    if let existing { existing.activate(options: [.activateIgnoringOtherApps]); return }
     let delegate = AppDelegate()
     app.delegate = delegate
     withExtendedLifetime(delegate) { app.run() }

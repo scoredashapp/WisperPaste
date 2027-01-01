@@ -7,3 +7,7 @@ dist/
 *.pcm
 *.aiff
 *.m4a
+
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm

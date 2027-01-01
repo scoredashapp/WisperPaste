@@ -2,57 +2,61 @@
 
 <img src="Assets/WisperPaste-logo.png" width="128" alt="WisperPaste icon">
 
-**Made by Hemnth**
+**Made by Hemnth · [Hemnity](http://hemnity.in/)**
 
-Native Apple Silicon Mac menu bar app. Hold **Fn**, speak, and watch your words appear in the focused text field while you are still talking. Release Fn to stop the microphone and finish the last words.
+Native Apple Silicon macOS app. Hold **Fn**, speak, and watch your words appear in the focused text field. Release Fn to stop the microphone and finish the last words.
 
-## Setup
+## Install
 
-1. Run `./build.sh`, then open `dist/WisperPaste.app`. Put the app in its final location before granting permissions.
-2. Enter your Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey), and save. Keys use macOS Keychain.
-3. Use model **gemini-transcribe-live-1**. Your API project must have access and available quota. Free usage depends on Google's current model quotas; the app cannot guarantee free or unlimited usage.
-4. Grant **Microphone** and **Accessibility** to WisperPaste in System Settings → Privacy & Security. If Fn is not detected, enable **Input Monitoring**, then reopen the app.
-5. Set System Settings → Keyboard → **Press 🌐 key to → Do Nothing**, to avoid triggering emoji/dictation.
-6. Focus an editable field, hold Fn, and speak. Avoid moving the cursor or typing during a hold. Release Fn when finished.
+Open `dist/WisperPaste-1.2.0-arm64.dmg`, quit an older copy, and drag **WisperPaste.app → Applications**. Eject the installer, then open the copy in Applications, Spotlight or Launchpad. It has a normal app icon and Dock presence, plus a menu bar control. Closing its window leaves dictation running; clicking the Dock icon reopens settings.
 
-Close the settings window to leave WisperPaste in the menu bar. Reopen settings or quit using its menu bar icon.
+Enter your Gemini API key and save. The key uses macOS Keychain; **Show / Hide** controls only its visibility in the settings field.
 
-## Live behavior
+Grant **Microphone** and **Accessibility** in System Settings → Privacy & Security. If Fn is not detected, enable **Input Monitoring** and reopen WisperPaste. Set Keyboard → **Press 🌐 key to → Do Nothing** to avoid opening the emoji picker. Moving the app or rebuilding its ad hoc signature can require removing an old permission entry and granting permission to the Applications copy again.
 
-Audio streams continuously as 16 kHz mono PCM over a Gemini Live WebSocket, including audio buffered briefly during connection setup. The app inserts interim words while speech is in progress and corrects that session's text as the transcript changes. Original Hindi, English and mixed speech are detected automatically. Live mode does not translate or rewrite speech.
+This Apple Silicon build requires macOS 13+. It is locally ad hoc signed, not notarized for public distribution. Developer ID signing and Apple notarization are needed for the usual verified publisher experience on other Macs.
 
-This is network transcription: first words and corrections have network/model latency, rather than zero delay. The app connects only for a hold, stops the microphone on release, and waits briefly for a final response. A hold is limited to 2 minutes.
+## Dictation history
 
-Accessibility text insertion is used where supported. Unicode keyboard events are the compatibility fallback. Secure fields, some terminals, custom editors, or apps that reject simulated input may need manual copying from **Last dictation**. Automated coverage does not imply every third-party application is compatible.
+Every nonempty dictation saves automatically, including partial text as it arrives. **History** shows date, application, output language, original speech, converted output and completion state. Search the text or app name, select an entry, and copy its original or output text. Older entries remain in the database and can be loaded in batches.
 
-Typing, clicking, switching app/field or a detected cursor move pauses automatic insertion. The transcript stays in the app for manual copying. Previously inserted words remain when recording is cancelled. Do not edit text during live dictation; caret changes from apps themselves may also pause insertion. The clipboard changes only when **Copy** is clicked.
+Storage: `~/Library/Application Support/WisperPaste/history.sqlite3`. History survives quitting, restarting and reinstalling the app. Interrupted recordings recover with an interrupted label. Data is local text, not audio; it is not uploaded to GitHub. Existing dictations made before this history feature cannot be recovered from the old app's memory after it quits.
+
+## Launch at login
+
+Open the copy in Applications, then toggle **Launch WisperPaste at login** under Startup. It uses macOS ServiceManagement (`SMAppService.mainApp`). If macOS asks for approval, use General → Login Items. Turning the toggle off unregisters the login item. The UI reflects the actual service status and reports registration errors. Enabling it is optional; installing does not turn it on automatically.
+
+## Output languages
+
+- **Original / Hindi + English mixed:** direct live recognition; Hindi uses Devanagari and spoken English uses English.
+- **Hindi:** natural Hindi meaning in Devanagari.
+- **Roman Hinglish:** Hindi in Latin letters, retaining English words.
+- **English, Marathi, Bengali, Gujarati, Tamil, Telugu, Kannada, Malayalam, Punjabi, Urdu, Spanish, French, German, Arabic and Japanese:** language conversion using Gemini text generation.
+
+Recognition uses **gemini-transcribe-live-1** with automatic spoken-language detection. Language hints in the Live API are not output translation. Converted modes therefore coalesce interim text and make separate, serialized Gemini text requests, at most one new request about every 2 seconds during speech. Model/network time adds to that interval. Final conversion may finish after release. Direct modes keep the existing live path.
+
+Default conversion model: **gemini-flash-lite-latest**. Both model IDs are editable. Your API project needs access and available quota. Converted modes use additional requests/tokens and can reach free-tier limits; free/unlimited use is not guaranteed. On conversion failure, original speech remains visible and saved; the app does not silently substitute a different output language. Model translation/transcription can make mistakes.
+
+## Typing behavior
+
+A hold is limited to 2 minutes. Audio is buffered briefly while the WebSocket connects, then streams as 16 kHz mono PCM. Accessibility text insertion is used where supported, with Unicode keyboard events as a compatibility fallback. Some terminals, secure fields and custom editors may need manual copy from History.
+
+Typing, clicking, changing app or field, or a detected cursor move pauses automatic insertion. The transcript continues to be saved for copying. Words already inserted remain when a session is stopped. Avoid editing text during a hold or while final language conversion is finishing.
 
 ## Privacy
 
-- Microphone is captured while Fn is held and sent directly to Google over TLS. No recordings are saved to disk.
-- Google's API data handling terms apply, including free-tier processing policies.
-- The key is stored in Keychain. Preferences hold the model ID; transcript is retained only in memory until quit or a new dictation.
-- No analytics, application backend, bundled API credentials, or notifications.
+Audio streams directly to Google over TLS while Fn is held. No recordings are saved. In converted modes, dictated text is also sent to Google's text generation API. Google's API data handling terms apply. History text is stored locally with user-only database permissions; key storage remains in Keychain. No analytics, separate application backend or notifications.
 
-## Build
+## Build, test and package
 
-macOS 13+, Apple Silicon and Xcode Command Line Tools. No third-party app dependencies.
+Requires Xcode Command Line Tools. No third-party app dependencies; SQLite and ServiceManagement are macOS frameworks/libraries.
 
 ```sh
-./build.sh
-open dist/WisperPaste.app
+./build.sh       # dist/WisperPaste.app
+./test.sh        # local core tests with temporary databases and mocked HTTP
+./package.sh     # rebuild and produce the drag-and-drop DMG
 ```
 
-The build is ad hoc signed for local use. Rebuilding may require re-enabling macOS permissions. Public distribution requires Developer ID signing and notarization. `Assets/AppIcon.icns` is bundled as the application icon.
+[Validation](docs/VALIDATION.md) records what has and has not been checked. Native streaming integration is in `Tests/LiveIntegration.swift`; live translation API checks are in `Tests/LanguageAPI.swift`. API tests require a private key file and must be run deliberately; no credential is bundled.
 
-## Testing
-
-See [validation notes](docs/VALIDATION.md). `Tests/LiveIntegration.swift` is a native integration harness for the actual LiveSession and LiveWriter classes. It opens a disposable text window, streams a test PCM file in real time, and records update counts and actual inserted text. It requires a test API key file, a mono 16 kHz signed 16-bit little-endian PCM file, and an output JSON path. Do not use a real document as the target.
-
-```sh
-xcrun swiftc -swift-version 5 -D TESTING -parse-as-library Sources/*.swift Tests/LiveIntegration.swift \
-  -o /tmp/WisperPasteTest -framework AppKit -framework SwiftUI -framework AVFoundation -framework Security
-/tmp/WisperPasteTest /path/to/private-key-file /path/to/speech.pcm /tmp/result.json
-```
-
-For realistic foreground-window behavior, package the test executable in a local `.app` with its own Info.plist and launch via `open --args KEY_FILE PCM_FILE RESULT_JSON`. Stay in the test window until completion. A command line executable may not receive keyboard input as a normal foreground app. The harness does not record your microphone or test a physical Fn key.
+Compile either integration test with `-D TESTING -parse-as-library Sources/*.swift` and the selected test file, linking AppKit, SwiftUI, AVFoundation, Security, ServiceManagement and `-lsqlite3`. Run the streaming harness in a disposable text window; it takes KEY_FILE, PCM_FILE and RESULT_JSON paths. The language test takes KEY_FILE and optionally a language identifier. Never commit the key file or real dictation history.
