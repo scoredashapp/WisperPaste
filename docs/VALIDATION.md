@@ -7,6 +7,7 @@
 - Test exposed that the API ends this stream with generationComplete rather than turnComplete. Both are now recognized, avoiding a needless final timeout.
 - Test API errors were empty. Proper names were imperfect in the English synthetic sample (Hemnth was not recognized exactly); transcription accuracy is not guaranteed.
 - Keychain save/read round trip succeeded. Credentials are excluded from source, assets and test reports.
+- Hindi synthetic speech also streamed successfully: first interim at 0.95 seconds, final transcript at 5.45 seconds; final Hindi text matched the spoken sentence.
 - Physical Fn + actual microphone + insertion into every external app is not fully covered by the synthetic test. User microphone, input permissions and a real hold-to-talk check remain necessary after a changed local signature.
 
 The test harness is provided under Tests for reproducibility. The API key and audio fixture are not committed.
