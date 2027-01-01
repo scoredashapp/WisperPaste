@@ -22,3 +22,12 @@ The test harness is provided under Tests for reproducibility. The API key and au
 - A drag-and-drop DMG is built with an Applications link; image checksum and the mounted bundle are checked. Package contains app and installation text, not credentials or dictation history.
 - Real microphone + physical Fn + every third-party editor is not fully automated. The installed copy currently needs Microphone/Accessibility grants; a move or changed local ad hoc signature can require re-granting permissions. App is not Apple notarized.
 - Conversion modes make extra Gemini requests during speech and can exhaust free quotas. Original/mixed modes use the existing Live-only path. The UI explains this before selecting a converted language.
+
+## Version 1.3.0
+
+- All 21 existing core checks passed after the UI source split and test-preview injection.
+- Native isolated preview reviewed in both light and dark: Dictate, filled History detail and Settings. Synthetic Hindi and Roman Hinglish text remained readable; history entry selection/search, API Show/Hide and navigation were exercised.
+- Preview uses a temporary sample history database, a dummy key and no global hotkey listeners; it does not capture microphone audio or use real history/credentials.
+- Production recording/conversion code and history/login services are retained. Only the listening overlay's presentation changes; actual microphone and per-app input still require macOS user grants.
+- Reference comparison is based on Remskill's published pages, not a competitive speed/accuracy test. Detailed distinctions are recorded in COMPARISON.md.
+- A separate 1.3.0 DMG/release is produced. The existing 1.2.0 GitHub release is preserved.
