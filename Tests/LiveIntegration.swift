@@ -23,7 +23,7 @@ import Foundation
                 app.activate(ignoringOtherApps: true)
                 window.makeKeyAndOrderFront(nil); window.makeFirstResponder(field)
                 try await Task.sleep(nanoseconds: 500_000_000)
-                let writer = LiveWriter()
+                let writer = LiveWriter(allowOwnProcessForTests: true)
                 print("WRITER_FIELD=\(writer.field != nil) RANGE=\(String(describing:writer.start)) KEY=\(window.isKeyWindow) RESPONDER=\(String(describing:window.firstResponder))")
                 let live = LiveSession()
                 var updates = 0; var beforeRelease = 0; var released = false
@@ -47,7 +47,7 @@ import Foundation
                 }
                 live.onDone = { error in
                     Task { @MainActor in
-                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        await writer.finish()
                         let result: [String: Any] = ["updates": updates, "updatesBeforeRelease": beforeRelease, "error": error ?? "", "insertedText": field.string, "expectedText": writer.written, "insertionMatches": field.string == writer.written && !field.string.isEmpty, "writerStopped": writer.stopped, "reason": writer.reason]
                         let data = try! JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
                         try! data.write(to: URL(fileURLWithPath: CommandLine.arguments[3]))

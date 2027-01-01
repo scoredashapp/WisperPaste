@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import SQLite3
 
 final class MockProtocol: URLProtocol {
@@ -86,6 +87,34 @@ final class MockProtocol: URLProtocol {
         do { _ = try await GeminiText.convert("hello", language: .hindi, key: "test-placeholder", model: "test-model", session: session); fatalError("truncated response must fail") }
         catch { check(error.localizedDescription.contains("incomplete"), "truncated conversion is not inserted") }
         session.invalidateAndCancel()
+        for (old, new) in [("", "hello"), ("hello their", "hello there"), ("हिंदी text", "हिंदी 😊"), ("👨‍👩‍👧‍👦 hello", "👨‍👩‍👧‍👦 hi"), ("remove tail", "remove")] {
+            let plan = InsertionPlan(old: old, new: new)
+            let rebuilt = String(Array(old).prefix(plan.keep)) + plan.replacement
+            check(rebuilt == new && plan.selectCharacters == old.count - plan.keep, "insertion plan preserves Unicode: \(old.count) → \(new.count)")
+        }
+        let board = NSPasteboard(name: NSPasteboard.Name("local.WisperPaste.tests." + UUID().uuidString))
+        let fixture = NSPasteboardItem()
+        fixture.setString("original clipboard", forType: .string)
+        let custom = NSPasteboard.PasteboardType("local.WisperPaste.fixture")
+        fixture.setData(Data([1, 2, 255]), forType: custom)
+        board.clearContents(); board.writeObjects([fixture])
+        let lease = ClipboardLease(board: board)
+        check(lease.put("temporary dictation") && board.string(forType: .string) == "temporary dictation", "paste lease writes temporary text")
+        lease.restore()
+        check(board.string(forType: .string) == "original clipboard" && board.data(forType: custom) == Data([1, 2, 255]), "clipboard text and extra flavors are restored")
+        let newer = ClipboardLease(board: board); _ = newer.put("temporary")
+        board.clearContents(); board.setString("user copied newer text", forType: .string)
+        newer.restore()
+        check(board.string(forType: .string) == "user copied newer text", "clipboard restore does not overwrite a newer copy")
+        board.clearContents()
+        let own = LiveWriter(target: .current)
+        own.update("must not enter our own settings"); await own.finish()
+        check(own.stopped && own.written.isEmpty, "normal writer refuses to type inside its own app")
+        let previewVoice = Voice(history: HistoryStore(url: root.appendingPathComponent("preview.sqlite3")), apiKey: "test-placeholder", listenForHotkey: false)
+        previewVoice.sourceText = "बोलते हुए text"; previewVoice.transcript = "Bolte hue text"
+        check(previewVoice.overlayState.source == "बोलते हुए text" && previewVoice.overlayState.output == "Bolte hue text", "floating preview receives both source and output updates")
+        check(previewVoice.globalMonitor == nil && previewVoice.localMonitor == nil, "isolated preview does not install live input monitors")
+        check(TypingText.normalized("hello\u{00a0}world") == "hello world", "web nonbreaking spaces do not falsely fail insertion verification")
         print("All core checks passed.")
     }
 }

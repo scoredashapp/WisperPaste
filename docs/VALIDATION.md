@@ -31,3 +31,11 @@ The test harness is provided under Tests for reproducibility. The API key and au
 - Production recording/conversion code and history/login services are retained. Only the listening overlay's presentation changes; actual microphone and per-app input still require macOS user grants.
 - Reference comparison is based on Remskill's published pages, not a competitive speed/accuracy test. Detailed distinctions are recorded in COMPARISON.md.
 - A separate 1.3.0 DMG/release is produced. The existing 1.2.0 GitHub release is preserved.
+
+## Version 1.3.1
+
+- Replaced unverified Unicode-event insertion and direct AX cursor repositioning with serialized native paste and keyboard suffix selection. Normal sessions refuse insertion into WisperPaste itself, noneditable focus and secure fields. App/field changes pause insertion; completion waits for pending paste and clipboard restore.
+- YouTube search was exercised with Hindi text. An intermediate contenteditable test exposed virtual AX offsets and nonbreaking spaces; direct AX selection was removed and comparison now normalizes NBSP without changing output text.
+- Native disposable target validated all seven append/correction/shortening/Hindi/emoji updates while preserving existing prefix text. Named-pasteboard tests cover all stored flavors and preserving a newer copy. WebKit contenteditable fixture checks DOM input events. Full live-microphone retesting in the user's actual WhatsApp/YouTube editors still depends on their macOS grants and foreground focus; do not treat fixture coverage as an all-app compatibility guarantee.
+- All 33 core checks passed. The final WebKit contenteditable test accepted all seven updates, including shortening, correction, Hindi and emoji; DOM input events were recorded.
+- Fixed 16-point menu-bar waveform, simple theme-independent nonactivating live preview and labeled language pickers on both Dictate/Settings. Existing releases are preserved.

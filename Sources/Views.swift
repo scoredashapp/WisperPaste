@@ -128,22 +128,11 @@ struct SettingsView: View {
         }
     }
     var languageMenu: some View {
-        Menu {
-            ForEach(OutputLanguage.allCases) { language in
-                Button { voice.outputLanguage = language } label: {
-                    if voice.outputLanguage == language { Label(language.title, systemImage: "checkmark") }
-                    else { Text(language.title) }
-                }
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "globe").foregroundStyle(p.accent)
-                Text(voice.outputLanguage.title).font(.system(size: 12, weight: .semibold))
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(p.secondary)
-            }.padding(.horizontal, 14).padding(.vertical, 12)
-                .background(SoftSurface(palette: p, radius: 18, inset: true))
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .disabled(voice.recording || voice.busy).accessibilityLabel("Output language")
+        Picker("Output language", selection: $voice.outputLanguage) {
+            ForEach(OutputLanguage.allCases) { language in Text(language.title).tag(language) }
+        }.pickerStyle(.menu).frame(minWidth: 300)
+            .disabled(voice.recording || voice.busy)
+            .accessibilityLabel("Output language")
     }
     var preferencesPage: some View {
         ScrollView {
@@ -174,6 +163,10 @@ struct SettingsView: View {
                         Button { voice.save() } label: { Label("Save connection", systemImage: "checkmark") }.buttonStyle(SoftButton(palette: p, prominent: true))
                         Spacer(); Link("Get a Gemini API key ↗", destination: URL(string: "https://aistudio.google.com/apikey")!).font(.system(size: 12)).foregroundStyle(p.accent)
                     }
+                }
+                SoftCard(palette: p, title: "Typing language", subtitle: "Choose the language and script for your words.") {
+                    languageMenu
+                    Text(voice.outputLanguage.note).font(.system(size: 11)).foregroundStyle(p.secondary)
                 }
                 SoftCard(palette: p, title: "Ready when you are", subtitle: "Let WisperPaste join you when you log in.") {
                     Toggle("Launch WisperPaste at login", isOn: Binding(get: { login.enabled }, set: { login.setEnabled($0) }))
@@ -234,7 +227,7 @@ struct SettingsView: View {
             HStack {
                 Text("Made by Hemnth").font(.system(size: 10, weight: .medium)).foregroundStyle(p.secondary)
                 Spacer()
-                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.0")).font(.system(size: 10)).foregroundStyle(p.secondary)
+                Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3.1")).font(.system(size: 10)).foregroundStyle(p.secondary)
                 Text("·").foregroundStyle(p.secondary)
                 Link("Hemnity ↗", destination: URL(string: "http://hemnity.in/")!).font(.system(size: 10, weight: .semibold)).foregroundStyle(p.accent)
             }

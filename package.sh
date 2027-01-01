@@ -20,5 +20,5 @@ History is stored in ~/Library/Application Support/WisperPaste/history.sqlite3 a
 
 This build is for Apple Silicon and macOS 13+. It is locally ad hoc signed, not Apple notarized. If macOS blocks opening, review the app under Privacy & Security before deciding whether to open it. Developer ID signing/notarization is needed for standard public distribution.
 TEXT
-hdiutil create -volname WisperPaste -srcfolder "$STAGE" -format UDZO -ov dist/WisperPaste-1.3.0-arm64.dmg
-hdiutil verify dist/WisperPaste-1.3.0-arm64.dmg
+hdiutil create -volname WisperPaste -srcfolder "$STAGE" -format UDZO -ov dist/WisperPaste-1.3.1-arm64.dmg
+hdiutil verify dist/WisperPaste-1.3.1-arm64.dmg

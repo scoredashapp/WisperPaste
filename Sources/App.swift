@@ -36,14 +36,14 @@ enum VoiceError: LocalizedError {
         didSet { UserDefaults.standard.set(outputLanguage.rawValue, forKey: "outputLanguage") }
     }
     @Published var conversionModel = UserDefaults.standard.string(forKey: "conversionModel") ?? "gemini-flash-lite-latest"
-    @Published var sourceText = ""
+    @Published var sourceText = "" { didSet { overlayState.source = sourceText } }
     let history: HistoryStore
     var pipeline: OutputPipeline?
     var entry: Dictation?
     var liveError: String?
     var sessionID = UUID()
     @Published var status = "Add your Gemini API key to get started"
-    @Published var transcript = ""
+    @Published var transcript = "" { didSet { overlayState.output = transcript } }
     @Published var recording = false
     @Published var busy = false
     @Published var accessibility = AXIsProcessTrusted()
@@ -56,7 +56,8 @@ enum VoiceError: LocalizedError {
     var localMonitor: Any?
     var safetyTimer: Timer?
     var permissionTimer: Timer?
-    var overlay: NSPanel?
+    let overlayState = LiveOverlayState()
+    var overlay: PreviewPanel?
     var changed: (() -> Void)?
 
     init(history: HistoryStore? = nil, apiKey: String? = nil, listenForHotkey: Bool = true) {
@@ -114,6 +115,7 @@ enum VoiceError: LocalizedError {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
     }
     func flags(_ event: NSEvent) {
+        guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != LiveWriter.eventTag else { return }
         let down = event.modifierFlags.contains(.function)
         guard down != held else { return }; held = down
         if down { begin() } else if recording { finish() }
@@ -125,6 +127,13 @@ enum VoiceError: LocalizedError {
         guard AXIsProcessTrusted() else { status = "Enable Accessibility for live typing"; return }
         guard model.contains("transcribe"), model.contains("live") else { status = "Use gemini-transcribe-live-1 for live typing"; return }
         transcript = ""; sourceText = ""; writer = LiveWriter(); liveError = nil
+        overlayState.language = outputLanguage.title
+        overlayState.converting = outputLanguage.converts
+        overlayState.target = writer?.targetName ?? ""
+        overlayState.notice = writer?.stopped == true ? writer!.reason : ""
+        writer?.onPause = { [weak self] message in
+            self?.status = message; self?.overlayState.notice = message
+        }
         sessionID = UUID(); let token = sessionID
         let language = outputLanguage; let apiKey = key; let textModel = conversionModel
         entry = Dictation(id: token.uuidString, created: Date(), source: "", output: "", language: language.title,
@@ -144,11 +153,15 @@ enum VoiceError: LocalizedError {
             self.status = error; self.persist(state: "Conversion failed — original kept")
         }
         output.onComplete = { [weak self] error in
-            guard let self, self.sessionID == token else { return }
-            self.busy = false
-            self.status = error ?? self.liveError ?? (self.writer?.stopped == true ? self.writer!.reason : "Done · hold Fn for more")
-            self.persist(state: error != nil || self.liveError != nil ? "Partial — " + self.status : (self.writer?.stopped == true ? "Insertion paused" : "Completed"))
-            self.pipeline = nil; self.hideOverlay(); self.changed?()
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == token else { return }
+                await self.writer?.finish()
+                guard self.sessionID == token else { return }
+                self.busy = false
+                self.status = error ?? self.liveError ?? (self.writer?.stopped == true ? self.writer!.reason : "Done · hold Fn for more")
+                self.persist(state: error != nil || self.liveError != nil ? "Partial — " + self.status : (self.writer?.stopped == true ? "Insertion paused" : "Completed"))
+                self.pipeline = nil; self.hideOverlay(); self.changed?()
+            }
         }
         let stream = LiveSession(); live = stream
         stream.onReady = { [weak self] in
@@ -174,9 +187,16 @@ enum VoiceError: LocalizedError {
     }
     func cancel() {
         guard recording || busy else { return }
-        live?.cancel(); pipeline?.cancel(); pipeline = nil
+        live?.cancel(); pipeline?.cancel(); writer?.cancel(); pipeline = nil
         persist(state: "Stopped — partial transcript kept"); sessionID = UUID()
-        recording = false; busy = false; held = false; cleanup(); hideOverlay(); changed?(); status = "Stopped · text saved in History"
+        recording = false; busy = true; held = false; cleanup(); hideOverlay(); changed?(); status = "Stopped · text saved in History"
+        let token = sessionID
+        let pendingWriter = writer
+        Task { @MainActor [weak self] in
+            await pendingWriter?.finish()
+            guard let self, self.sessionID == token else { return }
+            self.busy = false; self.changed?()
+        }
     }
     func persist(state: String? = nil) {
         guard var entry else { return }
@@ -191,13 +211,14 @@ enum VoiceError: LocalizedError {
     }
     func showOverlay(_ text: String) {
         if overlay == nil {
-            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 90), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear; panel.ignoresMouseEvents = true
+            let panel = PreviewPanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 154), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.level = .floating; panel.isOpaque = false; panel.backgroundColor = .clear; panel.ignoresMouseEvents = true; panel.hidesOnDeactivate = false
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]; overlay = panel
         }
-        overlay?.contentView = NSHostingView(rootView: ListeningBadge(text: text, palette: PastePalette(dark: UserDefaults.standard.bool(forKey: "darkAppearance"))))
+        overlayState.phase = text
+        overlay?.contentView = NSHostingView(rootView: LiveOverlay(state: overlayState))
         if let screen = NSWorkspace.shared.frontmostApplication != nil ? NSScreen.main : NSScreen.screens.first {
-            overlay?.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - 160, y: screen.visibleFrame.minY + 48))
+            overlay?.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - 260, y: screen.visibleFrame.minY + 48))
         }
         overlay?.orderFrontRegardless()
     }
@@ -210,10 +231,14 @@ enum VoiceError: LocalizedError {
     var item: NSStatusItem!
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        installEditMenu()
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1020, height: 820), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "WisperPaste"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden; window.isReleasedWhenClosed = false; window.minSize = NSSize(width: 850, height: 700)
         window.contentView = NSHostingView(rootView: SettingsView(voice: voice)); window.center()
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "WisperPaste")
+        image?.size = NSSize(width: 16, height: 16); image?.isTemplate = true
+        item.button?.image = image; item.button?.imagePosition = .imageOnly
         updateIcon()
         let menu = NSMenu()
         menu.addItem(withTitle: "WisperPaste Settings…", action: #selector(show), keyEquivalent: ",").target = self
@@ -223,12 +248,36 @@ enum VoiceError: LocalizedError {
         voice.changed = { [weak self] in self?.updateIcon() }
         show()
     }
+    private func installEditMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(); let appMenu = NSMenu(title: "WisperPaste")
+        let quitItem = NSMenuItem(title: "Quit WisperPaste", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self; appMenu.addItem(quitItem); appItem.submenu = appMenu; main.addItem(appItem)
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: NSSelectorFromString("undo:"), keyEquivalent: "z")
+        let redo = edit.addItem(withTitle: "Redo", action: NSSelectorFromString("redo:"), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = edit; main.addItem(editItem); NSApp.mainMenu = main
+    }
     func updateIcon() {
-        item?.button?.image = NSImage(systemSymbolName: voice.recording ? "mic.fill" : voice.busy ? "ellipsis.circle" : "waveform", accessibilityDescription: "WisperPaste")
         item?.button?.toolTip = voice.status
     }
     @objc func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        voice.cancel()
+        Task { @MainActor in
+            await voice.writer?.finish()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
     func applicationWillTerminate(_ notification: Notification) { voice.cancel() }
     @objc func quit() { voice.cancel(); NSApp.terminate(nil) }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

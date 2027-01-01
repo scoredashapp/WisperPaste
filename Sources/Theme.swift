@@ -94,16 +94,3 @@ struct KeyCap: View {
             .accessibilityLabel("Fn key")
     }
 }
-
-struct ListeningBadge: View {
-    let text: String
-    let palette: PastePalette
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "waveform").font(.system(size: 19, weight: .semibold)).foregroundStyle(palette.accent)
-            Text(text).font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(palette.text)
-        }.frame(width: 280, height: 50).padding(8)
-            .background(SoftSurface(palette: palette, radius: 32))
-            .padding(12)
-    }
-}
